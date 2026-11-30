@@ -43,7 +43,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "frame-ancestors https://saransh-engineering-portfolio.vercel.app http://localhost:* http://127.0.0.1:*"
+          "value": "frame-ancestors https://saransh-pandey.vercel.app https://saransh-engineering-portfolio.vercel.app http://localhost:* http://127.0.0.1:*"
         }
       ]
     }
