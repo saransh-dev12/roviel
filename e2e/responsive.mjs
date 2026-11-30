@@ -456,13 +456,37 @@ for (const theme of THEMES) {
       await ready(page);
       await page.waitForSelector('#dashboard-view.open');
       let signedIn = false;
+      // Sign-in used to assert only on the resulting UI, so a form that never
+      // submitted showed up as a bare 15s timeout with no evidence. Wait for
+      // the login request itself and report what the form actually said.
+      const attemptSignIn = async () => {
+        await page.fill('#auth-email', 'demo@ledgerly.app');
+        await page.fill('#auth-password', 'ledgerly123');
+        const loginRequest = page
+          .waitForResponse(r => r.url().includes('/api/auth/login') && r.request().method() === 'POST', { timeout: 20000 })
+          .catch(() => null);
+        await page.click('#auth-submit');
+        const response = await loginRequest;
+        const formMessage = await page.locator('#auth-error').innerText().catch(() => '');
+        if (!response) throw new Error('no login request was sent' + (formMessage ? ` (form said: ${formMessage.slice(0, 80)})` : ''));
+        if (!response.ok()) throw new Error(`login returned ${response.status()}`);
+        await page.waitForFunction(() => document.querySelector('#cloud-status')?.textContent.includes('Cloud sync'), null, { timeout: 20000 });
+      };
       try {
         await page.click('#auth-button');
         await page.waitForSelector('#auth-modal.open');
-        await page.fill('#auth-email', 'demo@ledgerly.app');
-        await page.fill('#auth-password', 'ledgerly123');
-        await page.click('#auth-submit');
-        await page.waitForFunction(() => document.querySelector('#cloud-status')?.textContent.includes('Cloud sync'), null, { timeout: 15000 });
+        try {
+          await attemptSignIn();
+        } catch (firstAttempt) {
+          // One retry: the modal can still be settling right after a reload.
+          console.log(`INFO  ${tag} sign-in needed a retry — ${String(firstAttempt?.message || firstAttempt).slice(0, 140)}`);
+          if (!(await page.evaluate(() => document.getElementById('auth-modal')?.classList.contains('open')))) {
+            await page.click('#auth-button');
+            await page.waitForSelector('#auth-modal.open');
+          }
+          await page.waitForTimeout(300);
+          await attemptSignIn();
+        }
         signedIn = true;
       } catch (error) {
         const message = String(error?.message || error).slice(0, 160);

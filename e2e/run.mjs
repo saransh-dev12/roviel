@@ -85,8 +85,17 @@ try {
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await page.waitForTimeout(300);
   await page.evaluate(() => window.dispatchEvent(new WheelEvent('wheel', { deltaY: 260, cancelable: true })));
-  await page.waitForTimeout(1400);
-  const snap = await page.evaluate(() => window.scrollY / (document.documentElement.scrollHeight - window.innerHeight));
+  // Wait for the snap to settle instead of assuming how long it takes: on a
+  // loaded runner the scroll animation can still be running at 1.4s, which
+  // read as "landed at 0.23" even though it lands on 0.36 moments later.
+  const readSnap = () => page.evaluate(() => window.scrollY / (document.documentElement.scrollHeight - window.innerHeight));
+  let snap = await readSnap();
+  let previous = -1;
+  for (let i = 0; i < 40 && Math.abs(snap - previous) > 0.001; i++) {
+    previous = snap;
+    await page.waitForTimeout(100);
+    snap = await readSnap();
+  }
   check('one flick lands on the next story slide', Math.abs(snap - 0.36) < 0.04, 'ratio ' + snap.toFixed(3));
   await page.waitForFunction(() => document.querySelector('#slide-2-img')?.classList.contains('active'), null, { timeout: 5000 }).catch(() => {});
   check('overview preview appears', await page.locator('#slide-2-img').evaluate(el => el.classList.contains('active')));
