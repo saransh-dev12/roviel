@@ -17,7 +17,8 @@
     "test:api": "node server/test/api.integration.mjs",
     "test:journey": "npm run db:seed && node e2e/user-journey.mjs",
     "test:responsive": "node e2e/responsive.mjs",
-    "smoke:prod": "node scripts/production-smoke.mjs"
+    "smoke:prod": "node scripts/production-smoke.mjs",
+    "test:converter": "node e2e/converter-and-waking.mjs"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",

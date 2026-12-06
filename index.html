@@ -4484,13 +4484,25 @@
 
     function notifySessionExpired() { window.dispatchEvent(new Event('roviel:session-expired')); }
 
-    function showDashboardToast(message) {
+    function showDashboardToast(message, duration = 2600) {
       const toast = document.getElementById('dashboard-toast');
       toast.textContent = message;
       toast.classList.add('show');
       window.clearTimeout(toastTimer);
-      toastTimer = window.setTimeout(() => toast.classList.remove('show'), 2600);
+      toastTimer = window.setTimeout(() => toast.classList.remove('show'), duration);
     }
+
+    // The API sleeps on free hosting; the first request after a quiet period can
+    // take up to ~30 s. Say so instead of looking frozen.
+    const WAKING_MESSAGE = 'Waking the server (free hosting). The first request can take up to 30 seconds.';
+    window.addEventListener('roviel:api-slow', () => {
+      showDashboardToast(WAKING_MESSAGE, 9000);
+      // The sign-in dialog is the first thing a visitor waits on, and the toast
+      // lives in the (hidden) dashboard, so show it there too while it is open.
+      const authModal = document.getElementById('auth-modal');
+      const authError = document.getElementById('auth-error');
+      if (authModal && authModal.open && authError && !authError.textContent) authError.textContent = WAKING_MESSAGE;
+    });
 
     const escapeHtml = value => String(value === null || value === undefined ? '' : value)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -4907,7 +4919,12 @@
 
     function setupCurrencyTools() {
       const dialog = document.getElementById('currency-tools-dialog');
-      const openButtons = [document.getElementById('open-currency-tools-nav'), document.getElementById('open-currency-tools-mobile')];
+      // Every entry point to the converter must go through the same open handler,
+      // which also loads the currency directory and the first rate. Opening the
+      // dialog directly leaves it on "Loading rate" forever.
+      const openButtons = ['open-currency-tools-nav', 'open-currency-tools-mobile', 'hero-converter-cta', 'open-converter-cta']
+        .map(id => document.getElementById(id))
+        .filter(Boolean);
       const closeButton = document.getElementById('close-currency-tools');
       const amountInput = document.getElementById('currency-amount');
       const searchInput = document.getElementById('currency-search');
@@ -5608,14 +5625,7 @@
       document.querySelectorAll('.pulse-jump[data-jump]').forEach(button => {
         button.addEventListener('click', () => showView(button.dataset.jump));
       });
-      document.getElementById('hero-converter-cta')?.addEventListener('click', () => {
-        const dialog = document.getElementById('currency-tools-dialog');
-        if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
-      });
-      document.getElementById('open-converter-cta')?.addEventListener('click', () => {
-        const dialog = document.getElementById('currency-tools-dialog');
-        if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
-      });
+      // The hero and in-page converter buttons are wired with the other open buttons above.
       document.getElementById('close-transaction').addEventListener('click', closeTransactionModal);
       document.getElementById('transaction-modal').addEventListener('click', event => {
         if (event.target.id === 'transaction-modal') closeTransactionModal();

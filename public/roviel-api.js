@@ -38,7 +38,23 @@
       return true;
     } catch { return false; }
   }
+  // The API runs on free hosting that sleeps when idle, so the first request
+  // after a quiet period can take 20-30 seconds. Tell the page once when a
+  // request is taking long, so it can say so instead of looking frozen.
+  let slowNotified = false;
+  function watchForSlowRequest() {
+    if (slowNotified) return () => {};
+    const timer = setTimeout(() => {
+      slowNotified = true;
+      try { window.dispatchEvent(new CustomEvent('roviel:api-slow')); } catch {}
+    }, 5000);
+    return () => clearTimeout(timer);
+  }
   async function req(path, opts = {}) {
+    const stopWatching = watchForSlowRequest();
+    try { return await reqInner(path, opts); } finally { stopWatching(); }
+  }
+  async function reqInner(path, opts = {}) {
     const BASE = getBase();
     if (accessExpired() && localStorage.getItem(refreshKey)) await refreshSession();
     const doFetch = () => {
@@ -90,13 +106,17 @@
     createTransaction: (b) => req('/api/transactions', { method: 'POST', body: JSON.stringify(b) }),
     transfer: (b) => req('/api/transactions/transfer', { method: 'POST', body: JSON.stringify(b) }),
     async fxRate(b, q, d) {
-      const r = await fetch(getBase() + `/api/fx/rate?base=${b}&quote=${q}${d ? `&date=${d}` : ''}`);
+      const stopWatching = watchForSlowRequest();
+      let r;
+      try { r = await fetch(getBase() + `/api/fx/rate?base=${b}&quote=${q}${d ? `&date=${d}` : ''}`); } finally { stopWatching(); }
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || `Reference rate unavailable (${r.status}).`);
       return body;
     },
     async fxHistory(b, q, days) {
-      const r = await fetch(getBase() + `/api/fx/history?base=${b}&quote=${q}&days=${days || 30}`);
+      const stopWatching = watchForSlowRequest();
+      let r;
+      try { r = await fetch(getBase() + `/api/fx/history?base=${b}&quote=${q}&days=${days || 30}`); } finally { stopWatching(); }
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || `Rate history unavailable (${r.status}).`);
       return body;
