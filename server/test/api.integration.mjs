@@ -78,8 +78,8 @@ function wrongTotp(secret) {
   return code;
 }
 
-async function createAccount(token, { name = 'Test', currency = 'INR', openingMajor = 0 } = {}) {
-  const res = await call('/api/accounts', { method: 'POST', token, body: { name, currency, openingMajor } });
+async function createAccount(token, { name = 'Test', currency = 'INR', openingMajor = 0, type } = {}) {
+  const res = await call('/api/accounts', { method: 'POST', token, body: { name, currency, openingMajor, ...(type ? { type } : {}) } });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body;
 }
@@ -198,6 +198,8 @@ async function run() {
 
   const usd = await createAccount(a.token, { name: 'USD wallet', currency: 'USD' });
   const inr2 = await createAccount(a.token, { name: 'Second INR', currency: 'INR' });
+  // Transfers may not overdraw a non-card account, so the transfer tests spend from a funded one.
+  const funded = await createAccount(a.token, { name: 'Funded INR', currency: 'INR', openingMajor: 500 });
   const inr1 = aAccounts.body[0];
 
   // A transaction cannot be recorded in a currency the account does not hold.
@@ -217,13 +219,13 @@ async function run() {
   assert.equal((await call('/api/transactions?from=2026-10-01&to=2026-10-31', { token: a.token })).status, 200);
 
   // Transfers are balance movements only — never income or expense.
-  const transfer = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: inr1.id, toAccountId: inr2.id, amountMajor: 25 } });
+  const transfer = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: funded.id, toAccountId: inr2.id, amountMajor: 25 } });
   assert.equal(transfer.status, 201);
   assert.equal(transfer.body.rate, 1);
   const linkedSame = (await call('/api/transactions', { token: a.token })).body.find(t => t.id === transfer.body.out.id);
   assert.equal(linkedSame.transfer.rate, 1);
   assert.equal(linkedSame.transfer.direction, 'out');
-  assert.equal(linkedSame.transfer.fromAccount.id, inr1.id);
+  assert.equal(linkedSame.transfer.fromAccount.id, funded.id);
   assert.equal(linkedSame.transfer.toAccount.id, inr2.id);
   assert.equal(linkedSame.transfer.sentMinor, transfer.body.out.amountMinor);
   assert.equal(linkedSame.transfer.receivedMinor, transfer.body.in.amountMinor);
@@ -232,7 +234,8 @@ async function run() {
   assert.equal(before.status, 200);
   assert.equal(before.body.totals.incomeMajor, 0);
   assert.equal(before.body.totals.expenseMajor, 100);
-  assert.equal(before.body.totals.balanceMajor, -100);
+  // -100 spent from the default account plus the 500 opening balance of the funded account.
+  assert.equal(before.body.totals.balanceMajor, 400);
 
   // Editing recomputes the signed minor amount without changing the currency.
   const edited = await call(`/api/transactions/${expense.body.id}`, { method: 'PATCH', token: a.token, body: { amountMajor: 40, note: 'Lunch (corrected)', kind: 'expense' } });
@@ -240,6 +243,31 @@ async function run() {
   assert.equal(edited.body.amountMinor, '-4000');
   const after = await call('/api/summary?months=6', { token: a.token });
   assert.equal(after.body.totals.expenseMajor, 40);
+
+  // A transfer can never take a non-card account below zero, and a refused
+  // transfer leaves no half-written legs behind.
+  const src = await createAccount(a.token, { name: 'Overdraw source', currency: 'INR', openingMajor: 100 });
+  const dst = await createAccount(a.token, { name: 'Overdraw target', currency: 'INR' });
+  const dstUsd = await createAccount(a.token, { name: 'Overdraw USD target', currency: 'USD' });
+  const countBefore = (await call('/api/transactions', { token: a.token })).body.length;
+  const over = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: src.id, toAccountId: dst.id, amountMajor: 100.01 } });
+  assert.equal(over.status, 422, JSON.stringify(over.body));
+  assert.equal(over.body.code, 'insufficient_funds');
+  assert.match(over.body.error, /Overdraw source/);
+  const overCross = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: src.id, toAccountId: dstUsd.id, amountMajor: 1000000 } });
+  assert.equal(overCross.status, 422, JSON.stringify(overCross.body));
+  assert.equal((await call('/api/transactions', { token: a.token })).body.length, countBefore, 'a refused transfer must write nothing');
+  // Exactly the balance is allowed.
+  const exact = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: src.id, toAccountId: dst.id, amountMajor: 100 } });
+  assert.equal(exact.status, 201, JSON.stringify(exact.body));
+  // A card may go negative: that is simply what is owed.
+  const card = await createAccount(a.token, { name: 'Test card', currency: 'INR', type: 'card' });
+  const fromCard = await call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: card.id, toAccountId: dst.id, amountMajor: 50 } });
+  assert.equal(fromCard.status, 201, JSON.stringify(fromCard.body));
+  // Two simultaneous transfers cannot both spend the same money.
+  const race = await createAccount(a.token, { name: 'Race source', currency: 'INR', openingMajor: 100 });
+  const raced = await Promise.all([1, 2].map(() => call('/api/transactions/transfer', { method: 'POST', token: a.token, body: { fromAccountId: race.id, toAccountId: dst.id, amountMajor: 60 } })));
+  assert.deepEqual(raced.map(r => r.status).sort(), [201, 422], JSON.stringify(raced.map(r => r.body)));
 
   // Cross-currency transfers persist the exact quote and both counterparts.
   const usd2 = await createAccount(a.token, { name: 'Cross USD', currency: 'USD' });
@@ -435,7 +463,8 @@ async function run() {
   assert.equal(eGoal.status, 201);
   const eRule = await call('/api/recurring', { method: 'POST', token: e.token, body: { title: 'Delete rule', kind: 'expense', amountMajor: 1, currency: 'INR', nextRun: new Date().toISOString() } });
   assert.equal(eRule.status, 201);
-  const eTransfer = await call('/api/transactions/transfer', { method: 'POST', token: e.token, body: { fromAccountId: eFirst.id, toAccountId: eSecond.id, amountMajor: 5 } });
+  const eFunded = await createAccount(e.token, { name: 'Delete funded source', currency: 'INR', openingMajor: 100 });
+  const eTransfer = await call('/api/transactions/transfer', { method: 'POST', token: e.token, body: { fromAccountId: eFunded.id, toAccountId: eSecond.id, amountMajor: 5 } });
   assert.equal(eTransfer.status, 201);
   await call('/api/auth/forgot-password', { method: 'POST', body: { email: e.user.email } });
   const deleted = await call('/api/auth/account', { method: 'DELETE', token: e.token, body: { password, confirm: 'DELETE' } });

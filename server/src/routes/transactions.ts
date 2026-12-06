@@ -5,6 +5,12 @@ import { requireAuth, type AuthedRequest } from '../middleware/requireAuth.js';
 import { toMinor, normalizeCurrency, convertWithRate, toMajorUnits } from '../lib/money.js';
 import { getRate } from '../lib/fx.js';
 
+class InsufficientFunds extends Error {
+  constructor(public accountName: string, public currency: string, public balanceMinor: bigint) {
+    super('Insufficient funds');
+  }
+}
+
 const router = Router();
 router.use(requireAuth);
 
@@ -156,12 +162,33 @@ router.post('/transfer', async (req: AuthedRequest, res) => {
   const outMinor = -toMinor(s.data.amountMajor, from.currency);
   // Exact per-currency path: major → rate → dest minor (no assumed ×100).
   const inMinor = convertWithRate(-outMinor, rate, from.currency, to.currency);
-  const result = await prisma.$transaction(async (db) => {
+  let result;
+  try {
+  result = await prisma.$transaction(async (db) => {
+    // Moving money out of an account may not take it below zero (cards are the
+    // exception: a negative card balance is simply what is owed). Lock the
+    // account row first so two simultaneous transfers cannot both pass the check.
+    await db.$queryRaw`SELECT id FROM "Account" WHERE id = ${from.id} FOR UPDATE`;
+    if (from.type !== 'card') {
+      const net = await db.transaction.aggregate({ where: { accountId: from.id }, _sum: { amountMinor: true } });
+      const balanceMinor = from.openingMinor + (net._sum.amountMinor ?? 0n);
+      if (balanceMinor < -outMinor) throw new InsufficientFunds(from.name, from.currency, balanceMinor);
+    }
     const out = await db.transaction.create({ data: { userId: req.userId!, accountId: from.id, kind: 'transfer_out', amountMinor: outMinor, currency: from.currency, note: s.data.note || `Transfer to ${to.name}`, category: 'Transfer' } });
     const inn = await db.transaction.create({ data: { userId: req.userId!, accountId: to.id, kind: 'transfer_in', amountMinor: inMinor, currency: to.currency, note: s.data.note || `Transfer from ${from.name}`, category: 'Transfer' } });
     await db.transactionLink.create({ data: { fromId: out.id, toId: inn.id, linkType: 'transfer', rate, rateDate, rateSource } });
     return { out, inn };
   });
+  } catch (error) {
+    if (error instanceof InsufficientFunds) {
+      res.status(422).json({
+        error: `Not enough in ${error.accountName}: balance ${toMajorUnits(error.balanceMinor, error.currency)} ${error.currency}, transfer ${s.data.amountMajor} ${error.currency}.`,
+        code: 'insufficient_funds',
+      });
+      return;
+    }
+    throw error;
+  }
   res.status(201).json({ out: { ...result.out, amountMinor: result.out.amountMinor.toString() }, in: { ...result.inn, amountMinor: result.inn.amountMinor.toString() }, rate, rateDate, rateSource });
 });
 
